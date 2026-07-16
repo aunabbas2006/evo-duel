@@ -1,0 +1,158 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Opponent — an AI personality with an evolvable genome
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Opponent {
+  id         String  @id @default(cuid())
+  /// If null, this is a shared opponent (anonymous play). If set, this opponent belongs to a specific user.
+  userId     String?
+  user       User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Opponent name: Berserker, Fortress, Trickster, Economist, Balanced
+  name       String
+  /// JSON-serialized Genome object
+  genome     String
+  generation Int     @default(0)
+  totalGames Int     @default(0)
+  /// Player's best kill count against this opponent
+  highScore  Int     @default(0)
+
+  games    Game[]
+  patterns AttackPattern[]
+  movement MovementPattern[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, name])
+  @@index([userId])
+  @@map("opponents")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// User — a registered player account (optional; anonymous play still works)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model User {
+  id           String @id @default(cuid())
+  username     String @unique
+  passwordHash String
+
+  opponents Opponent[]
+  games     Game[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("users")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Game — a single play session
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Game {
+  id         String   @id @default(cuid())
+  opponentId String
+  opponent   Opponent @relation(fields: [opponentId], references: [id], onDelete: Cascade)
+
+  /// Logged-in player who played this game, if any (anonymous play leaves this null)
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  playerWon      Boolean
+  roundsPlayed   Int
+  totalKills     Int      @default(0)
+  playerHpLeft   Int      @default(0)
+  durationSeconds Float   @default(0)
+
+  /// Snapshot of genome at game start (for GA comparison)
+  genomeSnapshot String
+
+  /// Attack counts for analysis
+  attackCounts String  // { melee: n, range: n, magic: n }
+
+  /// Kill counts per enemy type
+  killsByType String   // { brute: n, specter: n, ... }
+
+  createdAt DateTime @default(now())
+
+  @@map("games")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AttackPattern — Markov chain for player attack sequences
+// Key: "melee,range" → last 2 attacks as comma-joined string
+// ─────────────────────────────────────────────────────────────────────────────
+
+model AttackPattern {
+  id         String   @id @default(cuid())
+  opponentId String
+  opponent   Opponent @relation(fields: [opponentId], references: [id], onDelete: Cascade)
+
+  /// e.g. "melee,range" (last N attacks joined)
+  sequence   String
+  /// The observed next move after this sequence
+  nextAttack String
+  count      Int      @default(1)
+
+  updatedAt DateTime @updatedAt
+
+  @@unique([opponentId, sequence, nextAttack])
+  @@index([opponentId, sequence])
+  @@map("attack_patterns")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MovementPattern — Markov chain for player position zones
+// ─────────────────────────────────────────────────────────────────────────────
+
+model MovementPattern {
+  id         String   @id @default(cuid())
+  opponentId String
+  opponent   Opponent @relation(fields: [opponentId], references: [id], onDelete: Cascade)
+
+  /// e.g. "3,2" (col,row zone)
+  fromZone   String
+  toZone     String
+  count      Int      @default(1)
+
+  updatedAt DateTime @updatedAt
+
+  @@unique([opponentId, fromZone, toZone])
+  @@index([opponentId, fromZone])
+  @@map("movement_patterns")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GameConfig — singleton row holding admin-editable balance overrides
+// (Asad/"Don" stats + per-enemy-type HP & attack power). Read by the
+// frontend at match start; written by the admin dashboard.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model GameConfig {
+  /// Always "singleton" — this table only ever has one row
+  id String @id @default("singleton")
+
+  /// Display name for the player character (default "Don")
+  playerName String @default("Don")
+
+  /// JSON-serialized GameConfigPayload (asad + enemies stat overrides)
+  statsJson String
+
+  updatedAt DateTime @updatedAt
+
+  @@map("game_config")
+}

@@ -1,0 +1,324 @@
+@import url('https://fonts.googleapis.com/css2?family=Grenze+Gotisch:wght@400;500;600;700;800&family=Alegreya+Sans:ital,wght@0,400;0,500;0,700;0,800;1,400&family=JetBrains+Mono:wght@400;500;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ─── CSS Variables ──────────────────────────────────────────────────────── */
+:root {
+  --bg-deep: #0e120b;
+  --bg-dark: #141a10;
+  --bg-panel: #1b2415;
+  --bg-card: #222d1a;
+  --bg-border: #4a3b26;      /* warm wood-brown borders */
+  --wood: #8b5e3c;
+  --wood-dark: #5c3d24;
+  --accent-gold: #d9a441;
+  --accent-purple: #95c65c;  /* fresh leaf green (primary) */
+  --accent-cyan: #7fb59a;    /* muted sage (secondary) */
+  --font-inter: 'Alegreya Sans', system-ui, sans-serif;
+  --font-display: 'Grenze Gotisch', serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+/* ─── Base Reset ─────────────────────────────────────────────────────────── */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  font-family: var(--font-inter);
+  font-size: 17px; /* Alegreya Sans runs compact — bump base size */
+  background-color: var(--bg-deep);
+  color: #e8e6d9;
+  scroll-behavior: smooth;
+}
+
+h1, h2, h3, .font-display {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+body {
+  min-height: 100vh;
+  background: var(--bg-deep);
+  overflow-x: hidden;
+}
+
+/* ─── Scrollbar ──────────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: var(--bg-dark); }
+::-webkit-scrollbar-thumb {
+  background: var(--bg-border);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--accent-purple); }
+
+/* ─── Glow utilities ─────────────────────────────────────────────────────── */
+.glow-gold   { text-shadow: 0 0 20px rgba(217,164,65,0.7); }
+.glow-purple { text-shadow: 0 0 20px rgba(149,198,92,0.7); }
+.glow-cyan   { text-shadow: 0 0 20px rgba(127,181,154,0.7); }
+
+.glow-box-gold   { box-shadow: 0 0 20px rgba(217,164,65,0.3); }
+.glow-box-purple { box-shadow: 0 0 20px rgba(149,198,92,0.3); }
+.glow-box-red    { box-shadow: 0 0 20px rgba(239,68,68,0.3); }
+.glow-box-cyan   { box-shadow: 0 0 20px rgba(127,181,154,0.3); }
+
+/* ─── Glassmorphism card ─────────────────────────────────────────────────── */
+.glass-card {
+  background: rgba(27, 36, 21, 0.82);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(74, 59, 38, 0.9);
+  border-radius: 14px;
+}
+
+/* ─── Game canvas container ──────────────────────────────────────────────── */
+.canvas-container {
+  position: relative;
+  background: radial-gradient(ellipse at center, #16200f 0%, #0e120b 100%);
+  border: 3px solid var(--wood-dark);
+  outline: 1px solid var(--wood);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.canvas-container::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(rgba(149,198,92,0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(149,198,92,0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* ─── Health bar ─────────────────────────────────────────────────────────── */
+.hp-bar-track {
+  height: 10px;
+  background: rgba(255,255,255,0.08);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.hp-bar-fill {
+  height: 100%;
+  border-radius: 5px;
+  transition: width 0.2s ease;
+}
+
+/* ─── Attack button ──────────────────────────────────────────────────────── */
+.attack-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px 20px;
+  border-radius: 12px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  font-family: var(--font-inter);
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: 0.05em;
+  transition: all 0.15s ease;
+  user-select: none;
+  overflow: hidden;
+}
+
+.attack-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: white;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.attack-btn:active::after { opacity: 0.08; }
+
+.attack-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none !important;
+}
+
+.attack-btn-melee {
+  background: linear-gradient(135deg, #7f1d1d, #991b1b);
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+.attack-btn-melee:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(239,68,68,0.4);
+}
+
+.attack-btn-range {
+  background: linear-gradient(135deg, #14532d, #166534);
+  border-color: #22c55e;
+  color: #86efac;
+}
+.attack-btn-range:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(34,197,94,0.4);
+}
+
+.attack-btn-magic {
+  background: linear-gradient(135deg, #134e4a, #115e59);
+  border-color: #2dd4bf;
+  color: #99f6e4;
+}
+.attack-btn-magic:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(45,212,191,0.4);
+}
+
+/* ─── Cooldown overlay ───────────────────────────────────────────────────── */
+.cooldown-overlay {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: rgba(0,0,0,0.6);
+  border-radius: 0 0 10px 10px;
+  transition: height 0.05s linear;
+}
+
+/* ─── Opponent card ──────────────────────────────────────────────────────── */
+.opponent-card {
+  background: var(--bg-card);
+  border: 1px solid var(--bg-border);
+  border-radius: 16px;
+  padding: 24px;
+  cursor: pointer;
+  transition: all 0.25s ease;
+  position: relative;
+  overflow: hidden;
+}
+
+.opponent-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent-purple), var(--accent-cyan));
+  opacity: 0;
+  transition: opacity 0.25s;
+}
+
+.opponent-card:hover {
+  transform: translateY(-4px);
+  border-color: var(--accent-purple);
+  box-shadow: 0 16px 48px rgba(52,211,153,0.2);
+}
+
+.opponent-card:hover::before { opacity: 1; }
+
+/* ─── Forest background ──────────────────────────────────────────────────── */
+.starfield {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background:
+    radial-gradient(ellipse at 20% 50%, rgba(149,198,92,0.06) 0%, transparent 50%),
+    radial-gradient(ellipse at 80% 20%, rgba(127,181,154,0.05) 0%, transparent 50%),
+    radial-gradient(ellipse at 50% 100%, rgba(139,94,60,0.08) 0%, transparent 45%);
+  pointer-events: none;
+}
+
+/* Decorative trees & bushes pinned around the viewport edges */
+.forest-scenery {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.forest-scenery span {
+  position: absolute;
+  opacity: 0.22;
+  filter: saturate(0.8) brightness(0.9);
+  user-select: none;
+}
+
+.forest-scenery .sway {
+  animation: scenery-sway 6s ease-in-out infinite;
+}
+
+@keyframes scenery-sway {
+  0%, 100% { transform: rotate(-2deg); }
+  50% { transform: rotate(2deg); }
+}
+
+/* ─── Evolution popup (sharp, punchy) ────────────────────────────────────── */
+.evo-popup {
+  position: relative;
+  background: linear-gradient(105deg, #2a2013 0%, #1b2415 70%);
+  border: 2px solid var(--accent-gold);
+  border-left-width: 6px;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%);
+  padding: 12px 18px 14px 14px;
+  box-shadow: 0 0 24px rgba(217,164,65,0.35), inset 0 0 30px rgba(0,0,0,0.4);
+  animation: evo-snap 0.35s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.evo-popup .evo-title {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  letter-spacing: 0.08em;
+  color: var(--accent-gold);
+  text-transform: uppercase;
+}
+
+@keyframes evo-snap {
+  0%   { transform: translateX(60px) skewX(-6deg); opacity: 0; }
+  60%  { transform: translateX(-6px) skewX(2deg); opacity: 1; }
+  100% { transform: translateX(0) skewX(0); }
+}
+
+/* ─── Feed item ──────────────────────────────────────────────────────────── */
+.feed-item {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border-left: 3px solid;
+  background: rgba(255,255,255,0.03);
+  animation: slideUp 0.2s ease-out;
+}
+
+/* ─── Utility AI meter ───────────────────────────────────────────────────── */
+.aggression-meter {
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #22c55e, #f59e0b, #ef4444);
+  position: relative;
+}
+
+/* ─── Game animations ────────────────────────────────────────────────────── */
+@keyframes glow-pulse {
+  0%, 100% { text-shadow: 0 0 20px rgba(52, 211, 153, 0.5); }
+  50% { text-shadow: 0 0 40px rgba(52, 211, 153, 0.9); }
+}
+
+@keyframes float-up {
+  0% { transform: translateY(20px); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes scale-pop {
+  0% { transform: scale(0.8); opacity: 0; }
+  50% { transform: scale(1.05); }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.animate-glow-pulse { animation: glow-pulse 2s ease-in-out infinite; }
+.animate-float-up { animation: float-up 0.6s cubic-bezier(0.25, 0.46, 0.45, 0.94); }
+.animate-scale-pop { animation: scale-pop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); }
