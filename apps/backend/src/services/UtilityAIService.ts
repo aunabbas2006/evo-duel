@@ -68,11 +68,19 @@ export class UtilityAIService {
     const attackRateMod =
       1.5 - s * 0.95 * aggResp; // [0.55, 1.5] range
 
-    return {
+    const result: BehaviorWeights = {
       speedMod: Math.max(0.4, Math.min(1.8, speedMod)),
       attackRateMod: Math.max(0.4, Math.min(2.0, attackRateMod)),
       aggressionScore: s,
     };
+
+    console.log(
+      `[UtilityAI] aggression=${(s * 100).toFixed(0)}% ` +
+      `(speedAdaptation=${adapt.toFixed(2)}, aggressionResponse=${aggResp.toFixed(2)}) → ` +
+      `speedMod=${result.speedMod.toFixed(2)}x, attackRateMod=${result.attackRateMod.toFixed(2)}x`
+    );
+
+    return result;
   }
 }
 

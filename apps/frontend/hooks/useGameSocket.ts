@@ -10,6 +10,7 @@ import {
   EnemySpawnedPayload,
   BehaviorUpdatePayload,
   GameEndedPayload,
+  GenomeMutatedPayload,
   JoinGamePayload,
   PlayerAttackPayload,
   PlayerMovePayload,
@@ -107,6 +108,10 @@ export function useGameSocket(opponentId: string) {
       setState((s) => ({ ...s, attackBias: data.attackBias }));
     };
 
+    const onGenomeMutated = (data: GenomeMutatedPayload) => {
+      setState((s) => ({ ...s, genome: data.genome }));
+    };
+
     const onGameEnded = (data: GameEndedPayload) => {
       setState((s) => ({ ...s, gameEnded: data }));
     };
@@ -122,6 +127,7 @@ export function useGameSocket(opponentId: string) {
     socket.on('enemy_spawned', onEnemySpawned);
     socket.on('behavior_update', onBehaviorUpdate);
     socket.on('attack_bias_update', onAttackBiasUpdate);
+    socket.on('genome_mutated', onGenomeMutated);
     socket.on('game_ended', onGameEnded);
     socket.on('error', onError);
 
@@ -140,6 +146,7 @@ export function useGameSocket(opponentId: string) {
       socket.off('enemy_spawned', onEnemySpawned);
       socket.off('behavior_update', onBehaviorUpdate);
       socket.off('attack_bias_update', onAttackBiasUpdate);
+      socket.off('genome_mutated', onGenomeMutated);
       socket.off('game_ended', onGameEnded);
       socket.off('error', onError);
     };
@@ -173,7 +180,14 @@ export function useGameSocket(opponentId: string) {
   }, []);
 
   const emitEnemyKilled = useCallback(
-    (enemyId: string, enemyType: EnemyType, killedByAttack: AttackType, currentEnemyCount?: number, playerPos?: { x: number; y: number }) => {
+    (
+      enemyId: string,
+      enemyType: EnemyType,
+      killedByAttack: AttackType,
+      currentEnemyCount?: number,
+      playerPos?: { x: number; y: number },
+      aliveSeconds?: number
+    ) => {
       if (!sessionIdRef.current) return;
       const payload: any = {
         sessionId: sessionIdRef.current,
@@ -182,6 +196,7 @@ export function useGameSocket(opponentId: string) {
         killedByAttack,
         currentEnemyCount: currentEnemyCount ?? 0,
         playerPos: playerPos || { x: 0, y: 0 },
+        aliveSeconds: aliveSeconds ?? 0,
       };
       socketRef.current.emit('enemy_killed', payload);
     },

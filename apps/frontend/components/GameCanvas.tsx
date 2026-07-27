@@ -22,6 +22,7 @@ import {
   ENEMY_STATS,
   OBSTACLES,
   Obstacle,
+  regenerateObstacles,
 } from '@evo-duel/shared';
 import {
   computeDamage,
@@ -69,6 +70,8 @@ interface EnemyState {
   hasSplit: boolean;
   /** Wisp: seconds remaining resting after a split (idle, no move/attack) */
   restTimer: number;
+  /** Date.now() at spawn — used to report how long this instance survived on death */
+  spawnedAt: number;
 }
 
 interface Projectile {
@@ -141,12 +144,18 @@ const WISP_REST_DURATION = 3;   // seconds all 3 wisps rest after splitting
 // Hard cap on simultaneous enemies on the map (matches backend SpawnService)
 const MAX_ENEMIES_ON_MAP = 6;
 
+// Learned obstacle avoidance: an obstacle enemies keep getting stuck on
+// (cumulative time, deduped per-frame across all enemies) becomes
+// "hazardous" — future spawns and chase pathing give it a wider berth.
+const OBSTACLE_STUCK_THRESHOLD_SEC = 1.2;
+const OBSTACLE_HAZARD_MARGIN = 25; // px of extra clearance around a hazardous obstacle
+
 // Immunity: enemies learn the player's most-used attack type and gain a
 // flat damage reduction against it. Requires a minimum sample of attacks
 // and a clear lead over the other two types, so it doesn't fire off the
 // default equal-split bias at the start of a match.
-const IMMUNITY_MIN_ATTACKS = 6;
-const IMMUNITY_THRESHOLD = 0.42;
+const IMMUNITY_MIN_ATTACKS = 4;
+const IMMUNITY_THRESHOLD = 0.36;
 const IMMUNITY_DAMAGE_MULT = 0.25; // 75% reduction
 
 const PROJECTILE_SPEEDS: Record<AttackType, number> = {
@@ -204,7 +213,7 @@ interface GameCanvasProps {
   onSpawnsConsumed: () => void;
   onAttack: (type: AttackType, pos: Vec2, facing: Vec2, hitIds: string[]) => void;
   onMove: (pos: Vec2, vel: Vec2) => void;
-  onEnemyKilled: (id: string, type: EnemyType, by: AttackType, enemyCount?: number, playerPos?: { x: number; y: number }) => void;
+  onEnemyKilled: (id: string, type: EnemyType, by: AttackType, enemyCount?: number, playerPos?: { x: number; y: number }, aliveSeconds?: number) => void;
   onGameOver: (won: boolean) => void;
   onImmunityChange?: (type: AttackType | null) => void;
   onHpChange?: (hp: number, maxHp: number) => void;
@@ -286,6 +295,24 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
     const lastAttackTypeRef = useRef<AttackType | null>(null);
     const activeRef = useRef(active);
 
+    // Learned obstacle avoidance (per-session — reset whenever obstacles regenerate)
+    const obstacleStuckTimeRef = useRef<Map<string, number>>(new Map());
+    const hazardousObstaclesRef = useRef<Set<string>>(new Set());
+
+    // ── Fresh obstacle layout every match ───────────────────────────────────
+    // Must run before any effect that reads OBSTACLES — the "consume pending
+    // spawns" effect below calls spawnEnemy() (which resolves against
+    // obstacles), and the game-loop effect renders them. Declaring this
+    // effect first guarantees it runs first on mount (new game, "Play
+    // Again" reload, or navigating to a new opponent all remount this
+    // component). Old stuck-time/hazard data is meaningless once the
+    // obstacle ids it was keyed against no longer exist, so clear it here.
+    useEffect(() => {
+      regenerateObstacles();
+      obstacleStuckTimeRef.current.clear();
+      hazardousObstaclesRef.current.clear();
+    }, []);
+
     // ── Sync refs with props ────────────────────────────────────────────────
     useEffect(() => { behaviorRef.current = behaviorWeights; }, [behaviorWeights]);
     useEffect(() => { attackBiasRef.current = attackBias; }, [attackBias]);
@@ -366,8 +393,10 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
       const maxHp = override?.maxHp ?? base.maxHp;
       const damage = override?.attackDamage ?? base.attackDamage;
       const id = `enemy-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      // Nudge spawn out of trees/rocks if the server picked a blocked spot
-      const spawnPos = resolveObstacleCollision(decision.spawnX, decision.spawnY, base.radius);
+      // Nudge spawn out of trees/rocks if the server picked a blocked spot,
+      // and give hazardous obstacles (enemies keep getting stuck there)
+      // extra clearance so new spawns don't land in the same trap.
+      const spawnPos = resolveSpawnPositionWithHazards(decision.spawnX, decision.spawnY, base.radius);
       enemiesRef.current.push({
         id,
         type: decision.type,
@@ -389,6 +418,7 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
         teleportCooldown: 0,
         hasSplit: false,
         restTimer: 0,
+        spawnedAt: Date.now(),
       });
     }, []);
 
@@ -480,6 +510,57 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
       }
     };
 
+    // ── Learned obstacle avoidance helpers ──────────────────────────────────
+
+    /** Which obstacle (if any) a circle at (x,y) is actually colliding with. */
+    const findBlockingObstacle = (x: number, y: number, radius: number): Obstacle | null => {
+      for (const ob of OBSTACLES) {
+        if (circleHitsObstacle(x, y, radius, ob)) return ob;
+      }
+      return null;
+    };
+
+    /**
+     * Same as collidesWithAnyObstacle, but obstacles enemies keep getting
+     * stuck on (hazardousObstaclesRef) get extra clearance so future
+     * pathing routes around them earlier instead of repeatedly bumping in.
+     */
+    const isBlockedConsideringHazards = (x: number, y: number, radius: number): boolean => {
+      for (const ob of OBSTACLES) {
+        const effectiveRadius = hazardousObstaclesRef.current.has(ob.id)
+          ? ob.radius + OBSTACLE_HAZARD_MARGIN
+          : ob.radius;
+        if (circleHitsObstacle(x, y, radius, { ...ob, radius: effectiveRadius })) return true;
+      }
+      return false;
+    };
+
+    /**
+     * Spawn-point resolution that additionally pushes clear of hazardous
+     * obstacles with extra margin, before delegating to the shared
+     * resolveObstacleCollision for the normal-obstacle + arena-bounds pass.
+     */
+    const resolveSpawnPositionWithHazards = (x: number, y: number, radius: number): Vec2 => {
+      let px = x;
+      let py = y;
+      for (const ob of OBSTACLES) {
+        if (!hazardousObstaclesRef.current.has(ob.id)) continue;
+        const dx = px - ob.x;
+        const dy = py - ob.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const minDist = radius + ob.radius + OBSTACLE_HAZARD_MARGIN;
+        if (dist < minDist) {
+          if (dist === 0) {
+            py = ob.y - minDist;
+          } else {
+            px = ob.x + (dx / dist) * minDist;
+            py = ob.y + (dy / dist) * minDist;
+          }
+        }
+      }
+      return resolveObstacleCollision(px, py, radius);
+    };
+
     // ── Game loop ───────────────────────────────────────────────────────────
     useEffect(() => {
       const canvas = canvasRef.current;
@@ -559,6 +640,10 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
 
       // ── Enemies ──────────────────────────────────────────────────────────
       const killedEnemies: EnemyState[] = [];
+      // Obstacles blocking at least one enemy this frame — deduped here so
+      // 3 enemies stuck on the same obstacle in one frame accumulate dt
+      // once, not 3x (would otherwise cross the hazard threshold 3x too fast).
+      const stuckObstaclesThisFrame = new Set<string>();
 
       for (const enemy of enemiesRef.current) {
         const dx = asad.x - enemy.x;
@@ -585,8 +670,10 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
           enemy.state = 'idle';
           spawnDamageParticles(enemy.x, enemy.y, enemy.color, 16);
 
-          // Never let a split push the map past the enemy cap
-          const cloneCount = Math.max(0, Math.min(2, MAX_ENEMIES_ON_MAP - enemiesRef.current.length));
+          // Wisps always split into a full trio (itself + 2 clones) —
+          // MAX_ENEMIES_ON_MAP is a spawn-throttling cap for new spawns,
+          // not a rule that should partially block an in-progress split.
+          const cloneCount = 2;
           for (let c = 0; c < cloneCount; c++) {
             const angle = Math.random() * Math.PI * 2;
             const offset = 22 + Math.random() * 16;
@@ -604,6 +691,7 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
               restTimer: WISP_REST_DURATION,
               state: 'idle',
               teleportCooldown: 0,
+              spawnedAt: Date.now(), // new instance born at the split, not the original wisp's spawn time
             });
           }
           skipMovement = true;
@@ -656,19 +744,29 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
           const preferX = Math.abs(dx) > Math.abs(dy);
           const tryX = preferX ? Math.sign(dx) * step : 0;
           const tryY = preferX ? 0 : Math.sign(dy) * step;
+          let moved = false;
 
-          if (!collidesWithAnyObstacle(enemy.x + tryX, enemy.y + tryY, enemy.radius)) {
+          if (!isBlockedConsideringHazards(enemy.x + tryX, enemy.y + tryY, enemy.radius)) {
             enemy.x += tryX;
             enemy.y += tryY;
+            moved = true;
           } else {
             // Blocked: try the other cardinal axis to path around the obstacle
             const altX = preferX ? 0 : Math.sign(dx) * step;
             const altY = preferX ? Math.sign(dy) * step : 0;
             if ((altX !== 0 || altY !== 0) &&
-                !collidesWithAnyObstacle(enemy.x + altX, enemy.y + altY, enemy.radius)) {
+                !isBlockedConsideringHazards(enemy.x + altX, enemy.y + altY, enemy.radius)) {
               enemy.x += altX;
               enemy.y += altY;
+              moved = true;
             }
+          }
+
+          // Neither axis moved it — genuinely stuck against an obstacle this
+          // frame. Track which one so it can be learned as hazardous.
+          if (!moved) {
+            const blocker = findBlockingObstacle(enemy.x + tryX, enemy.y + tryY, enemy.radius);
+            if (blocker) stuckObstaclesThisFrame.add(blocker.id);
           }
 
           // Specter blinks toward Asad while closing distance (faster approach)
@@ -723,6 +821,18 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
         if (enemy.hp <= 0) killedEnemies.push(enemy);
       }
 
+      // ── Learned obstacle avoidance: accumulate stuck time, mark hazards ──
+      for (const obId of stuckObstaclesThisFrame) {
+        const t = (obstacleStuckTimeRef.current.get(obId) ?? 0) + dt;
+        obstacleStuckTimeRef.current.set(obId, t);
+        if (t >= OBSTACLE_STUCK_THRESHOLD_SEC && !hazardousObstaclesRef.current.has(obId)) {
+          hazardousObstaclesRef.current.add(obId);
+          console.log(
+            `[Obstacle] ${obId} marked hazardous after ${t.toFixed(1)}s of enemies getting stuck — future spawns/pathing avoid it`
+          );
+        }
+      }
+
       // Remove dead enemies
       for (const dead of killedEnemies) {
         enemiesRef.current = enemiesRef.current.filter((e) => e.id !== dead.id);
@@ -730,7 +840,8 @@ const GameCanvas = forwardRef<GameCanvasRef, GameCanvasProps>(
         const attack = lastAttackTypeRef.current ?? 'melee';
         const playerPos = { x: asadRef.current.x, y: asadRef.current.y };
         const remainingEnemyCount = enemiesRef.current.length;
-        onEnemyKilled(dead.id, dead.type, attack, remainingEnemyCount, playerPos);
+        const aliveSeconds = (Date.now() - dead.spawnedAt) / 1000;
+        onEnemyKilled(dead.id, dead.type, attack, remainingEnemyCount, playerPos, aliveSeconds);
         killsRef.current++;
       }
 

@@ -76,6 +76,26 @@ export class GeneticAlgorithmService {
     return this.clamp(mutated as Genome);
   }
 
+  // ─── Mid-match micro-evolution ──────────────────────────────────────────────
+
+  /**
+   * A small, in-memory-only mutation applied mid-match at kill milestones
+   * (see GameSessionService). Unlike evolveOpponent, this never touches the
+   * DB — it only nudges the active session's live genome so counter-spawning
+   * and Utility AI immediately react to the shift for the rest of the match.
+   * The between-game evolveOpponent() always reads the ORIGINAL DB genome as
+   * parent, so these in-match nudges never compound into persisted evolution.
+   */
+  microMutate(genome: Genome, pressure = 1.0): Genome {
+    const mutated = this.normalizeSpawnBiases(this.mutate(genome, pressure));
+    const diff = this.GENOME_KEYS
+      .filter((k) => Math.abs((genome[k] as number) - (mutated[k] as number)) > 0.005)
+      .map((k) => `${k} ${(genome[k] as number).toFixed(2)}->${(mutated[k] as number).toFixed(2)}`)
+      .join(', ');
+    console.log(`[GA] mid-match micro-mutation (pressure=${pressure}): ${diff || '(none)'}`);
+    return mutated;
+  }
+
   // ─── Main Evolution Entry ──────────────────────────────────────────────────
 
   /**
@@ -131,18 +151,19 @@ export class GeneticAlgorithmService {
       data: {
         genome: JSON.stringify(normalized),
         generation: { increment: 1 },
-        wins: playerWon ? undefined : { increment: 1 },
-        losses: playerWon ? { increment: 1 } : undefined,
         totalGames: { increment: 1 },
       },
     });
 
-    // Log which genes actually moved so evolution is observable
+    // Log which genes actually moved, and why, so evolution is observable
     const diff = this.GENOME_KEYS
       .filter((k) => Math.abs((parent[k] as number) - (normalized[k] as number)) > 0.005)
       .map((k) => `${k} ${(parent[k] as number).toFixed(2)}->${(normalized[k] as number).toFixed(2)}`)
       .join(', ');
-    console.log(`[GA] gen ${updated.generation} changed: ${diff || '(none)'}`);
+    const driver = playerWon
+      ? `AI lost after ${roundsPlayed} rounds → exploring hard (mutation pressure 2.5x/1.5x + directional nudges)`
+      : `AI won after ${roundsPlayed} rounds → light drift (mutation pressure 0.6x, 25% crossover chance)`;
+    console.log(`[GA] gen ${updated.generation} — ${driver}. Changed: ${diff || '(none)'}`);
 
     return {
       newGenome: normalized,

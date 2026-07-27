@@ -16,10 +16,11 @@ export interface Obstacle {
 }
 
 /**
- * Static obstacle layout. Kept away from arena center (player spawn)
- * and edges (enemy spawn ring).
+ * Obstacle layout for the current game — reassigned by regenerateObstacles()
+ * at the start of every match. This initial value is only ever used as a
+ * fallback before the first regeneration.
  */
-export const OBSTACLES: Obstacle[] = [
+export let OBSTACLES: Obstacle[] = [
   { id: 'tree-1', type: 'tree', x: 260, y: 180, radius: 19 },
   { id: 'tree-2', type: 'tree', x: 940, y: 190, radius: 20 },
   { id: 'tree-3', type: 'tree', x: 220, y: 620, radius: 19 },
@@ -29,6 +30,55 @@ export const OBSTACLES: Obstacle[] = [
   { id: 'rock-2', type: 'rock', x: 790, y: 420, radius: 23 },
   { id: 'rock-3', type: 'rock', x: 600, y: 660, radius: 19 },
 ];
+
+// Kept clear of the player spawn point at arena center, the enemy spawn
+// ring near the edges, and each other (so obstacles never form an
+// impassable cluster).
+const CENTER_X = ARENA_WIDTH / 2;
+const CENTER_Y = ARENA_HEIGHT / 2;
+const CENTER_SAFETY_RADIUS = 90;
+const EDGE_MARGIN = 60;
+const MIN_RADIUS = 17;
+const MAX_RADIUS = 23;
+const MIN_SPACING_PAD = 15;
+const MAX_PLACEMENT_ATTEMPTS = 40;
+
+/** Generates a fresh, randomly scattered obstacle layout for a new match. */
+function generateRandomObstacles(): Obstacle[] {
+  const count = 6 + Math.floor(Math.random() * 5); // 6-10
+  const placed: Obstacle[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const type: ObstacleType = Math.random() < 0.6 ? 'tree' : 'rock';
+    const radius = MIN_RADIUS + Math.random() * (MAX_RADIUS - MIN_RADIUS);
+
+    for (let attempt = 0; attempt < MAX_PLACEMENT_ATTEMPTS; attempt++) {
+      const x = EDGE_MARGIN + Math.random() * (ARENA_WIDTH - 2 * EDGE_MARGIN);
+      const y = EDGE_MARGIN + Math.random() * (ARENA_HEIGHT - 2 * EDGE_MARGIN);
+
+      const distToCenter = Math.hypot(x - CENTER_X, y - CENTER_Y);
+      if (distToCenter < CENTER_SAFETY_RADIUS + radius) continue;
+
+      const overlapsExisting = placed.some(
+        (ob) => Math.hypot(x - ob.x, y - ob.y) < ob.radius + radius + MIN_SPACING_PAD
+      );
+      if (overlapsExisting) continue;
+
+      placed.push({ id: `${type}-${i}`, type, x, y, radius: Math.round(radius) });
+      break;
+    }
+    // If every attempt failed (crowded layout), skip this obstacle rather
+    // than force an overlapping placement.
+  }
+
+  return placed;
+}
+
+/** Reassigns OBSTACLES to a fresh randomized layout. Call once per new match. */
+export function regenerateObstacles(): Obstacle[] {
+  OBSTACLES = generateRandomObstacles();
+  return OBSTACLES;
+}
 
 /** True if a circle (entity or projectile) overlaps the obstacle. */
 export function circleHitsObstacle(

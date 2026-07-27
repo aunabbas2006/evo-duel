@@ -17,9 +17,14 @@ export const ZONE_H = ARENA_HEIGHT / ZONE_ROWS;  // 100
 // Attack sliding-window config
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const ATTACK_HISTORY_WINDOW = 30;
+export const ATTACK_HISTORY_WINDOW = 16;
 export const POSITION_HISTORY_WINDOW = 30;
-export const BEHAVIOR_UPDATE_INTERVAL_MS = 2000; // how often Utility AI recalculates
+export const BEHAVIOR_UPDATE_INTERVAL_MS = 1200; // how often Utility AI recalculates
+
+// Kill counts at which a mid-match genome micro-mutation fires (backend)
+// and the "insight" popup surfaces what the AI has learned (frontend) —
+// shared so both sides fire at exactly the same moments.
+export const MICRO_MUTATION_KILL_MILESTONES = [5, 10, 15, 20];
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Asad base stats

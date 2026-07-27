@@ -20,12 +20,8 @@ export default function HomePage() {
   const [playerName, setPlayerName] = useState('Don');
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
 
-  useEffect(() => {
-    // Pre-connect socket on home page load to warm up connection for faster fight start
-    connectSocket();
-
-    const user = getStoredUser();
-    setAuthUser(user);
+  const loadOpponents = (user: AuthUser | null) => {
+    setLoading(true);
     const url = user ? `${BACKEND_URL}/api/opponents?userId=${user.id}` : `${BACKEND_URL}/api/opponents`;
     fetch(url)
       .then((r) => r.json())
@@ -37,12 +33,25 @@ export default function HomePage() {
         setError('Cannot connect to backend. Make sure it is running on port 3001.');
         setLoading(false);
       });
+  };
+
+  useEffect(() => {
+    // Pre-connect socket on home page load to warm up connection for faster fight start
+    connectSocket();
+
+    const user = getStoredUser();
+    setAuthUser(user);
+    loadOpponents(user);
     fetchGameConfig().then((c) => setPlayerName(c.playerName));
-  }, [authUser]);
+    // Runs once on mount only — do not add `authUser` here, it's derived from
+    // localStorage (a fresh object every read) and would re-fire forever.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleLogout = () => {
     clearAuth();
     setAuthUser(null);
+    loadOpponents(null);
   };
 
   const handlePlay = () => {

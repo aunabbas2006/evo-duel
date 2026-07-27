@@ -11,8 +11,15 @@ interface EvolutionJob {
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
 let isRedisOffline = false;
 
+// Bull parses host/port/password/db out of the URL itself but ignores the
+// `rediss:` scheme, silently dropping TLS — which breaks providers like
+// Upstash that require TLS on their standard port (connection gets reset).
+// Passing `redis: { tls: {} }` explicitly forces ioredis to use TLS.
+const isTlsUrl = REDIS_URL.startsWith('rediss://');
+
 // Create Bull queue
 export const evolutionQueue = new Bull<EvolutionJob>('evolution', REDIS_URL, {
+  ...(isTlsUrl ? { redis: { tls: {} } } : {}),
   defaultJobOptions: {
     attempts: 3,
     backoff: { type: 'exponential', delay: 2000 },

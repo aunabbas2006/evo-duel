@@ -135,6 +135,8 @@ export interface EnemyKilledPayload {
   enemyId: string;
   enemyType: EnemyType;
   killedByAttack: AttackType;
+  /** How long this enemy instance survived on the field, in seconds — feeds the survival-based spawn boost. */
+  aliveSeconds?: number;
 }
 
 export interface EnemySpawnedPayload {
@@ -145,6 +147,11 @@ export interface EnemySpawnedPayload {
 export interface BehaviorUpdatePayload {
   weights: BehaviorWeights;
   attackBias: AttackBias;
+}
+
+/** Emitted when a mid-match kill milestone triggers a live genome mutation. */
+export interface GenomeMutatedPayload {
+  genome: Genome;
 }
 
 export interface GameOverPayload {
@@ -173,6 +180,8 @@ export interface SessionState {
   positionHistory: MovementZone[]; // sliding window last 30
   killsByType: Record<EnemyType, number>;
   killsByAttack: Record<AttackType, number>;
+  /** Cumulative alive-time per enemy type this match — types surviving longer get a spawn boost. */
+  survivalByType: Record<EnemyType, { totalSeconds: number; deaths: number }>;
   enemyKillsOnAsad: number;
   totalRounds: number;
   startTime: number;
@@ -194,8 +203,6 @@ export interface OpponentRecord {
   name: string;
   genome: Genome;
   generation: number;
-  wins: number;
-  losses: number;
   totalGames: number;
   /** Player's best kill count against this opponent */
   highScore: number;

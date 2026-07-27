@@ -7,14 +7,17 @@ import {
   Genome,
   ActionRecord,
   MovementZone,
+  SpawnDecision,
   ATTACK_HISTORY_WINDOW,
   POSITION_HISTORY_WINDOW,
+  MICRO_MUTATION_KILL_MILESTONES,
 } from '@evo-duel/shared';
 import { prisma } from '../db/client';
 import { markovAttackService } from './MarkovAttackService';
 import { markovMovementService } from './MarkovMovementService';
 import { spawnService } from './SpawnService';
 import { utilityAIService } from './UtilityAIService';
+import { gaService } from './GeneticAlgorithmService';
 
 // In-memory session store (keyed by sessionId)
 const sessions = new Map<string, SessionState>();
@@ -34,6 +37,13 @@ export class GameSessionService {
       positionHistory: [],
       killsByType: { brute: 0, specter: 0, archer: 0, tank: 0, wisp: 0 },
       killsByAttack: { melee: 0, range: 0, magic: 0 },
+      survivalByType: {
+        brute: { totalSeconds: 0, deaths: 0 },
+        specter: { totalSeconds: 0, deaths: 0 },
+        archer: { totalSeconds: 0, deaths: 0 },
+        tank: { totalSeconds: 0, deaths: 0 },
+        wisp: { totalSeconds: 0, deaths: 0 },
+      },
       enemyKillsOnAsad: 0,
       totalRounds: 0,
       startTime: Date.now(),
@@ -135,13 +145,31 @@ export class GameSessionService {
     enemyType: EnemyType,
     killedByAttack: AttackType,
     playerPos: Vec2,
-    currentEnemyCount: number
-  ): Promise<{ spawns: any[] } | null> {
+    currentEnemyCount: number,
+    aliveSeconds = 0
+  ): Promise<{ spawns: SpawnDecision[]; mutation?: { genome: Genome } } | null> {
     const session = sessions.get(sessionId);
     if (!session) return null;
 
+    const totalBefore = Object.values(session.killsByType).reduce((s, v) => s + v, 0);
     session.killsByType[enemyType]++;
     session.killsByAttack[killedByAttack]++;
+    session.survivalByType[enemyType].totalSeconds += aliveSeconds;
+    session.survivalByType[enemyType].deaths += 1;
+    const totalAfter = totalBefore + 1;
+
+    // Mid-match micro-evolution: at kill milestones, nudge the session's
+    // live genome in memory (never persisted — evolveOpponent still reads
+    // the original DB genome as parent at game-end).
+    let mutation: { genome: Genome } | undefined;
+    const milestone = MICRO_MUTATION_KILL_MILESTONES.find(
+      (m) => m > totalBefore && m <= totalAfter
+    );
+    if (milestone !== undefined) {
+      session.genome = gaService.microMutate(session.genome);
+      mutation = { genome: session.genome };
+      console.log(`[GA] session=${sessionId} hit ${milestone}-kill milestone — genome mutated live`);
+    }
 
     // Decide spawns if below max enemy count
     const attackBias = markovAttackService.computeAttackBias(session.attackHistory);
@@ -150,10 +178,11 @@ export class GameSessionService {
       attackBias,
       session.genome,
       playerPos,
-      currentEnemyCount
+      currentEnemyCount,
+      session.survivalByType
     );
 
-    return { spawns };
+    return { spawns, mutation };
   }
 
   /**

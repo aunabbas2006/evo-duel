@@ -9,6 +9,7 @@ import {
   EnemySpawnedPayload,
   BehaviorUpdatePayload,
   GameEndedPayload,
+  GenomeMutatedPayload,
   BEHAVIOR_UPDATE_INTERVAL_MS,
   ARENA_WIDTH,
   ARENA_HEIGHT,
@@ -153,12 +154,13 @@ export function registerGameHandlers(io: Server, socket: Socket): void {
         payload.enemyType,
         payload.killedByAttack,
         payload.playerPos || { x: ARENA_WIDTH / 2, y: ARENA_HEIGHT / 2 },
-        payload.currentEnemyCount ?? 0
+        payload.currentEnemyCount ?? 0,
+        payload.aliveSeconds ?? 0
       );
 
       if (!result) return;
 
-      const { spawns } = result;
+      const { spawns, mutation } = result;
 
       if (spawns.length > 0) {
         const session = gameSessionService.getSession(payload.sessionId);
@@ -170,6 +172,11 @@ export function registerGameHandlers(io: Server, socket: Socket): void {
           };
           socket.emit('enemy_spawned', spawnPayload);
         }
+      }
+
+      if (mutation) {
+        const mutatedPayload: GenomeMutatedPayload = { genome: mutation.genome };
+        socket.emit('genome_mutated', mutatedPayload);
       }
     } catch (err) {
       console.error('[Socket] enemy_killed error:', err);

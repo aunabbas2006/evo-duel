@@ -2,11 +2,19 @@
 
 import { useRef, useState, useCallback, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { AttackType, EnemyType, Vec2, ASAD_STATS, GameConfigPayload } from '@evo-duel/shared';
+import { AttackType, EnemyType, Vec2, ASAD_STATS, GameConfigPayload, MICRO_MUTATION_KILL_MILESTONES } from '@evo-duel/shared';
 import dynamic from 'next/dynamic';
 import { useGameSocket } from '@/hooks/useGameSocket';
 import { fetchGameConfig } from '@/lib/config';
-import { getIntroPopup, getEvolutionPopup, getImmunityPopup, getDangerPopup, getNearVictoryPopup } from '@/lib/popups';
+import {
+  getIntroPopup,
+  getDangerPopup,
+  getNearVictoryPopup,
+  getImmunityMessage,
+  getSpeedMessage,
+  getSpawnRatioMessage,
+  getInsightMessage,
+} from '@/lib/popups';
 import AIStatsPanel from '@/components/AIStatsPanel';
 import AttackBar from '@/components/AttackBar';
 import type { GameCanvasRef } from '@/components/GameCanvas';
@@ -18,23 +26,48 @@ const GameCanvas = dynamic(() => import('@/components/GameCanvas'), { ssr: false
 
 const VICTORY_KILL_THRESHOLD = 25;
 const ATTACK_LABEL: Record<AttackType, string> = { melee: 'Melee', range: 'Range', magic: 'Magic' };
-const ATTACK_ICON: Record<AttackType, string> = { melee: '⚔', range: '🏹', magic: '✨' };
-const IMMUNITY_COLORS: Record<AttackType, string> = { melee: '#ff4444', range: '#22dd55', magic: '#a855f7' };
+const ENEMY_TYPE_LABELS: Record<EnemyType, string> = {
+  brute: 'Brute',
+  specter: 'Specter',
+  archer: 'Archer',
+  tank: 'Wizard',
+  wisp: 'Wisp',
+};
 const OPPONENT_COLOR: Record<string, string> = {
   Berserker: '#ef4444', Fortress: '#f97316', Trickster: '#a855f7', Economist: '#22c55e', Balanced: '#06b6d4',
 };
 
-type PopupNotif = { id: string; message: string; kind: 'intro' | 'evolution' | 'immunity' | 'danger' | 'milestone' };
+type PopupNotif = { id: string; message: string; kind: 'intro' | 'insight' | 'immunity' | 'speed' | 'spawn_ratio' | 'danger' | 'milestone' };
 const POPUP_META: Record<PopupNotif['kind'], { icon: string; label: string }> = {
   intro: { icon: '⚔', label: 'Opponent' },
-  evolution: { icon: '🧬', label: 'Evolution' },
+  insight: { icon: '🧠', label: 'Insight' },
   immunity: { icon: '🛡', label: 'Immunity' },
+  speed: { icon: '⚡', label: 'Speed' },
+  spawn_ratio: { icon: '👥', label: 'Spawn Shift' },
   danger: { icon: '⚠️', label: 'Danger' },
   milestone: { icon: '🎯', label: 'Milestone' },
 };
 const DANGER_HP_THRESHOLD = 0.25;
 const DANGER_REARM_THRESHOLD = 0.45;
 const NEAR_VICTORY_KILLS = VICTORY_KILL_THRESHOLD - 5;
+
+// Speed popup: only fire on a meaningful shift (not every 1.2s tick), with a cooldown
+const SPEED_CHANGE_THRESHOLD = 0.12; // absolute speedMod delta (range is clamped ~0.4-1.8)
+const SPEED_POPUP_COOLDOWN_MS = 16000;
+
+// Spawn-ratio popup: only fire once a real sample exists, ratcheting up per threshold crossed
+const SPAWN_RATIO_MIN_SAMPLE = 6;
+const SPAWN_RATIO_THRESHOLDS = [0.45, 0.65];
+
+// Insight fires on real mid-match genome mutations at every kill milestone
+// (backend evolution isn't throttled), but showing a popup at all 4 gets
+// noisy — only surface it on every other one.
+const INSIGHT_POPUP_MILESTONES = MICRO_MUTATION_KILL_MILESTONES.filter((_, i) => i % 2 === 1);
+
+// Minimum gap between ANY two popups (except danger, which is a safety
+// cue and should never be suppressed) — the main lever for cutting overall
+// popup volume without individually re-tuning every trigger.
+const GLOBAL_POPUP_COOLDOWN_MS = 5000;
 
 export default function GamePage() {
   const params = useParams();
@@ -49,12 +82,17 @@ export default function GamePage() {
   const [asadHp, setAsadHp] = useState(ASAD_STATS.maxHp);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [immuneType, setImmuneType] = useState<AttackType | null>(null);
   const [gameConfig, setGameConfig] = useState<GameConfigPayload | null>(null);
   const [evolutionNotifications, setEvolutionNotifications] = useState<PopupNotif[]>([]);
   const introShownRef = useRef(false);
   const dangerArmedRef = useRef(true);
   const nearVictoryShownRef = useRef(false);
+  const lastSpeedModRef = useRef<number | null>(null);
+  const lastSpeedPopupAtRef = useRef(0);
+  const spawnTypeCountsRef = useRef<Partial<Record<EnemyType, number>>>({});
+  const totalSpawnCountRef = useRef(0);
+  const lastRatioThresholdRef = useRef<Partial<Record<EnemyType, number>>>({});
+  const lastPopupAtRef = useRef(0);
   const [cooldowns, setCooldowns] = useState<Record<AttackType, number>>({
     melee: 0, range: 0, magic: 0,
   });
@@ -127,8 +165,14 @@ export default function GamePage() {
   }, [gamePhase, isPaused]);
 
   // ── Popup helper: show a flavored notification, auto-dismiss after a bit ──
+  // Shared cooldown across all categories keeps overall popup volume down —
+  // 'danger' bypasses it since a low-HP warning shouldn't get dropped.
   const addPopup = useCallback((kind: PopupNotif['kind'], message: string) => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const now = Date.now();
+    if (kind !== 'danger' && now - lastPopupAtRef.current < GLOBAL_POPUP_COOLDOWN_MS) return;
+    lastPopupAtRef.current = now;
+
+    const id = `${now}-${Math.random().toString(36).slice(2, 7)}`;
     setEvolutionNotifications((prev) => [...prev, { id, message, kind }]);
     setTimeout(() => {
       setEvolutionNotifications((prev) => prev.filter((n) => n.id !== id));
@@ -143,12 +187,18 @@ export default function GamePage() {
     }
   }, [gamePhase, opponentName, addPopup]);
 
-  // ── Evolution milestones (flavor differs per opponent) ───────────────────
+  // ── Behavioral insight (a subset of the kill milestones that trigger a
+  // real mid-match genome micro-mutation on the backend — the mutation
+  // itself still fires at all 4, this just doesn't pop up for every one) ───
   useEffect(() => {
-    if (killCount === 0 || !opponentName) return;
-    const message = getEvolutionPopup(opponentName, killCount);
-    if (message) addPopup('evolution', message);
-  }, [killCount, opponentName, addPopup]);
+    if (!opponentName || !INSIGHT_POPUP_MILESTONES.includes(killCount)) return;
+    const entries = Object.entries(attackBias) as [AttackType, number][];
+    const [dominantType, dominantShare] = entries.reduce((a, b) => (b[1] > a[1] ? b : a));
+    addPopup(
+      'insight',
+      getInsightMessage(opponentName, ATTACK_LABEL[dominantType], Math.round(dominantShare * 100))
+    );
+  }, [killCount, opponentName, attackBias, addPopup]);
 
   // ── Near-victory callout ──────────────────────────────────────────────────
   useEffect(() => {
@@ -157,6 +207,51 @@ export default function GamePage() {
       addPopup('milestone', getNearVictoryPopup(opponentName));
     }
   }, [killCount, opponentName, addPopup]);
+
+  // ── Speed shift (Utility AI) — only fire on a meaningful, cooled-down change ──
+  useEffect(() => {
+    if (gamePhase !== 'playing' || !opponentName) return;
+    const prev = lastSpeedModRef.current;
+    const curr = behaviorWeights.speedMod;
+    lastSpeedModRef.current = curr;
+    if (prev === null) return; // first reading — nothing to compare yet
+
+    const delta = curr - prev;
+    if (Math.abs(delta) < SPEED_CHANGE_THRESHOLD) return;
+
+    const now = Date.now();
+    if (now - lastSpeedPopupAtRef.current < SPEED_POPUP_COOLDOWN_MS) return;
+    lastSpeedPopupAtRef.current = now;
+
+    const direction = delta > 0 ? 'speeding up' : 'slowing down';
+    const percent = Math.round((Math.abs(delta) / prev) * 100);
+    addPopup('speed', getSpeedMessage(opponentName, direction, percent));
+  }, [behaviorWeights.speedMod, gamePhase, opponentName, addPopup]);
+
+  // ── Spawn-ratio shift (counter-spawning) — ratchets up per threshold crossed ──
+  useEffect(() => {
+    if (pendingSpawns.length === 0 || !opponentName) return;
+
+    for (const spawn of pendingSpawns) {
+      spawnTypeCountsRef.current[spawn.type] = (spawnTypeCountsRef.current[spawn.type] ?? 0) + 1;
+      totalSpawnCountRef.current += 1;
+    }
+    if (totalSpawnCountRef.current < SPAWN_RATIO_MIN_SAMPLE) return;
+
+    for (const type of Object.keys(spawnTypeCountsRef.current) as EnemyType[]) {
+      const count = spawnTypeCountsRef.current[type] ?? 0;
+      const ratio = count / totalSpawnCountRef.current;
+      const highestCrossed = [...SPAWN_RATIO_THRESHOLDS].reverse().find((t) => ratio >= t);
+      const lastCrossed = lastRatioThresholdRef.current[type] ?? 0;
+      if (highestCrossed && highestCrossed > lastCrossed) {
+        lastRatioThresholdRef.current[type] = highestCrossed;
+        addPopup(
+          'spawn_ratio',
+          getSpawnRatioMessage(opponentName, ENEMY_TYPE_LABELS[type], Math.round(ratio * 100))
+        );
+      }
+    }
+  }, [pendingSpawns, opponentName, addPopup]);
 
   // ── Callbacks passed to GameCanvas ───────────────────────────────────────
 
@@ -180,7 +275,7 @@ export default function GamePage() {
   );
 
   const handleEnemyKilled = useCallback(
-    (id: string, type: EnemyType, by: AttackType, enemyCount?: number, playerPos?: { x: number; y: number }) => {
+    (id: string, type: EnemyType, by: AttackType, enemyCount?: number, playerPos?: { x: number; y: number }, aliveSeconds?: number) => {
       setKillCount((prevCount) => {
         const newCount = prevCount + 1;
         if (newCount >= VICTORY_KILL_THRESHOLD && gamePhase === 'playing') {
@@ -189,7 +284,7 @@ export default function GamePage() {
         }
         return newCount;
       });
-      emitEnemyKilled(id, type, by, enemyCount, playerPos);
+      emitEnemyKilled(id, type, by, enemyCount, playerPos, aliveSeconds);
     },
     [emitEnemyKilled, gamePhase, roundCount]
   );
@@ -218,9 +313,8 @@ export default function GamePage() {
   }, []);
 
   const handleImmunityChange = useCallback((type: AttackType | null) => {
-    setImmuneType(type);
     if (type && opponentName) {
-      addPopup('immunity', `${getImmunityPopup(opponentName)} (${ATTACK_LABEL[type]} resisted 75%)`);
+      addPopup('immunity', getImmunityMessage(opponentName, ATTACK_LABEL[type]));
     }
   }, [opponentName, addPopup]);
 
@@ -312,18 +406,6 @@ export default function GamePage() {
               <span className="text-accent-cyan text-lg">✦</span>
               <span className="text-slate-300">{roundCount}</span>
             </div>
-            {immuneType && (
-              <div
-                className={`flex items-center gap-1 px-2 py-1 rounded-lg border animate-pulse-glow transition-all ${isFullscreen ? 'text-[10px]' : ''}`}
-                style={{ background: `${IMMUNITY_COLORS[immuneType]}1a`, borderColor: `${IMMUNITY_COLORS[immuneType]}55` }}
-                title={`Enemies resist ${ATTACK_LABEL[immuneType]} by 75%`}
-              >
-                <span className="text-lg">🛡</span>
-                <span style={{ color: IMMUNITY_COLORS[immuneType] }}>
-                  {ATTACK_ICON[immuneType]} {ATTACK_LABEL[immuneType]}
-                </span>
-              </div>
-            )}
           </div>
         </div>
       </div>
@@ -485,21 +567,21 @@ export default function GamePage() {
         )}
       </div>
 
-      {/* In-match popups */}
-      <div className="fixed top-24 right-6 z-40 pointer-events-none max-w-sm">
+      {/* In-match popups — parked on the side, vertically centered, out of the way of the action */}
+      <div className="fixed top-1/2 right-3 -translate-y-1/2 z-40 pointer-events-none max-w-[200px]">
         {evolutionNotifications.map((notif) => {
           const meta = POPUP_META[notif.kind];
           const accent = notif.kind === 'intro' && opponentName ? OPPONENT_COLOR[opponentName] : undefined;
           return (
-            <div key={notif.id} className="mb-3 animate-float-up pointer-events-auto">
+            <div key={notif.id} className="mb-2 animate-float-up pointer-events-auto">
               <div
                 className="evo-popup"
-                style={accent ? { borderColor: accent, boxShadow: `0 0 24px ${accent}55` } : undefined}
+                style={accent ? { borderColor: accent, boxShadow: `0 0 14px ${accent}55` } : undefined}
               >
                 <div className="evo-title mb-0.5" style={accent ? { color: accent } : undefined}>
                   {meta.icon} {meta.label}
                 </div>
-                <div className="text-sm text-slate-200 leading-snug">{notif.message}</div>
+                <div className="text-[11px] text-slate-200 leading-snug">{notif.message}</div>
               </div>
             </div>
           );
